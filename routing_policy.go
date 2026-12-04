@@ -22,19 +22,22 @@ import (
 )
 
 type routingPolicy struct {
-	Enabled         bool   `json:"enabled"`
-	Root            string `json:"shellcrash_root"`
-	Provider        string `json:"provider"`
-	CandidateFilter string `json:"candidate_filter"`
-	CheckSeconds    int    `json:"check_seconds"`
-	QualitySeconds  int    `json:"quality_seconds"`
-	CooldownSeconds int    `json:"cooldown_seconds"`
-	DailyBytes      int64  `json:"daily_bytes"`
-	ProbeBytes      int64  `json:"probe_bytes"`
-	ProbeURL        string `json:"probe_url"`
-	Timezone        string `json:"timezone,omitempty"`
-	location        *time.Location
-	Groups          []routingGroupPolicy `json:"groups"`
+	Enabled            bool               `json:"enabled"`
+	Root               string             `json:"shellcrash_root"`
+	Provider           string             `json:"provider"`
+	CandidateFilter    string             `json:"candidate_filter"`
+	CheckSeconds       int                `json:"check_seconds"`
+	QualitySeconds     int                `json:"quality_seconds"`
+	CooldownSeconds    int                `json:"cooldown_seconds"`
+	ImprovementPercent int                `json:"improvement_percent,omitempty"`
+	AllowedRegions     []string           `json:"allowed_regions,omitempty"`
+	DomainRules        []domainPolicyRule `json:"domain_rules,omitempty"`
+	DailyBytes         int64              `json:"daily_bytes"`
+	ProbeBytes         int64              `json:"probe_bytes"`
+	ProbeURL           string             `json:"probe_url"`
+	Timezone           string             `json:"timezone,omitempty"`
+	location           *time.Location
+	Groups             []routingGroupPolicy `json:"groups"`
 }
 type routingGroupPolicy struct {
 	Name          string   `json:"name"`
@@ -87,6 +90,9 @@ func parseRoutingPolicy(b []byte) (routingPolicy, error) {
 	if p.CooldownSeconds == 0 {
 		p.CooldownSeconds = 300
 	}
+	if p.ImprovementPercent == 0 {
+		p.ImprovementPercent = 30
+	}
 	if p.DailyBytes == 0 {
 		p.DailyBytes = 256 << 20
 	}
@@ -104,6 +110,12 @@ func parseRoutingPolicy(b []byte) (routingPolicy, error) {
 	}
 	if _, err = regexp.Compile(p.CandidateFilter); err != nil || p.CandidateFilter == "" {
 		return p, errors.New("候选过滤表达式不正确")
+	}
+	if p.CheckSeconds > 600 || p.QualitySeconds > 86400 || p.CooldownSeconds > 86400 || len(p.CandidateFilter) > 256 || p.ImprovementPercent < 10 || p.ImprovementPercent > 80 {
+		return p, errors.New("选路参数超出允许范围")
+	}
+	if err = validateEditableRules(p.AllowedRegions, p.DomainRules); err != nil {
+		return p, err
 	}
 	allowed := map[string]bool{"YOUTUBE-2K": true, "X-STABLE": true, "GOOGLE-AUTO": true, "AUTO": true}
 	seen := map[string]bool{}
@@ -294,6 +306,9 @@ func renderRoutingConfig(original []byte, p routingPolicy, pools map[string][]st
 	content = append(content, added...)
 	content = append(content, filtered[pos:]...)
 	rules.Content = content
+	if err := renderDomainPolicies(rules, p.DomainRules); err != nil {
+		return nil, err
+	}
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	enc.SetIndent(2)
@@ -314,6 +329,11 @@ func (g *routingGuard) applyPools(ctx context.Context, pools map[string][]string
 	g.mu.RLock()
 	policy := g.policy
 	g.mu.RUnlock()
+	return g.applyRoutingFilesLocked(ctx, policy, pools, nil)
+}
+
+// Caller holds actionMu (and runMu for a web policy update).
+func (g *routingGuard) applyRoutingFilesLocked(ctx context.Context, policy routingPolicy, pools map[string][]string, change *policyFileChange) error {
 	lock, err := os.OpenFile("/tmp/router-ai-node-guard.lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -323,6 +343,27 @@ func (g *routingGuard) applyPools(ctx context.Context, pools map[string][]string
 		return errors.New("AI 守护正在更新配置，稍后重试")
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	preservePins := change != nil && !g.enabled()
+	pins := map[string]string{}
+	if preservePins {
+		var snapshot routingProxySnapshot
+		if e := g.controller(ctx, "GET", "/proxies", nil, &snapshot); e != nil {
+			return e
+		}
+		for _, group := range policy.Groups {
+			if v := snapshot.Proxies[group.Name].Fixed; v != "" {
+				pins[group.Name] = v
+			}
+		}
+	}
+	restorePins := func(c context.Context) error {
+		for group, pin := range pins {
+			if e := g.controller(c, "PUT", "/proxies/"+url.PathEscape(group), map[string]string{"name": pin}, nil); e != nil {
+				return e
+			}
+		}
+		return nil
+	}
 	paths := []string{filepath.Join(g.policy.Root, "yamls/config.yaml"), filepath.Join(g.policy.Root, "yamls/config.yaml.template")}
 	originals := make([][]byte, 2)
 	next := make([][]byte, 2)
@@ -338,9 +379,13 @@ func (g *routingGuard) applyPools(ctx context.Context, pools map[string][]string
 		}
 		changed = changed || !bytes.Equal(next[i], originals[i])
 	}
-	if !changed {
+	if change != nil && change.Preview != policyPreviewHash(change.After, originals) {
+		return errRoutingPolicyConflict
+	}
+	if !changed && change == nil {
 		return g.verifyPools(ctx, pools)
 	}
+
 	candidates := make([]string, 2)
 	defer func() {
 		for _, p := range candidates {
@@ -360,7 +405,11 @@ func (g *routingGuard) applyPools(ctx context.Context, pools map[string][]string
 			return err
 		}
 		c, cancel := context.WithTimeout(ctx, 25*time.Second)
-		err = exec.CommandContext(c, "/tmp/ShellCrash/CrashCore", "-t", "-d", g.policy.Root, "-f", f.Name()).Run()
+		if g.validateConfig != nil {
+			err = g.validateConfig(c, g.policy.Root, f.Name())
+		} else {
+			err = exec.CommandContext(c, "/tmp/ShellCrash/CrashCore", "-t", "-d", g.policy.Root, "-f", f.Name()).Run()
+		}
 		cancel()
 		if err != nil {
 			return errors.New("Mihomo 配置校验失败，未应用候选")
@@ -368,11 +417,17 @@ func (g *routingGuard) applyPools(ctx context.Context, pools map[string][]string
 	}
 	for i, p := range paths {
 		current, e := os.ReadFile(p)
-		if !g.enabled() || ctx.Err() != nil {
+		if (change == nil && !g.enabled()) || ctx.Err() != nil {
 			return errors.New("自动选路已暂停，未替换配置")
 		}
 		if e != nil || !bytes.Equal(current, originals[i]) {
 			return errors.New("配置被其他任务修改，拒绝覆盖")
+		}
+	}
+	if change != nil {
+		b, e := os.ReadFile(g.policyPath)
+		if e != nil || !bytes.Equal(b, change.Before) {
+			return errRoutingPolicyConflict
 		}
 	}
 	backup := filepath.Join(g.policy.Root, "backups", "smart-routing-"+time.Now().Format("20060102-150405.000"))
@@ -381,6 +436,11 @@ func (g *routingGuard) applyPools(ctx context.Context, pools map[string][]string
 	}
 	for i, p := range paths {
 		if err = writeFileAtomic(filepath.Join(backup, filepath.Base(p)), originals[i], 0600); err != nil {
+			return err
+		}
+	}
+	if change != nil {
+		if err = writeFileAtomic(filepath.Join(backup, "policy.json"), change.Before, 0600); err != nil {
 			return err
 		}
 	}
@@ -395,6 +455,9 @@ func (g *routingGuard) applyPools(ctx context.Context, pools map[string][]string
 		if e := g.controller(c, "PUT", "/configs?force=true", map[string]string{"path": paths[0]}, nil); e != nil {
 			return fmt.Errorf("%w；热加载回滚失败", cause)
 		}
+		if e := restorePins(c); e != nil {
+			return fmt.Errorf("%w；手动选择回滚失败", cause)
+		}
 		return fmt.Errorf("%w；已回滚", cause)
 	}
 	for i, p := range paths {
@@ -405,13 +468,32 @@ func (g *routingGuard) applyPools(ctx context.Context, pools map[string][]string
 	if err = g.controller(ctx, "PUT", "/configs?force=true", map[string]string{"path": paths[0]}, nil); err != nil {
 		return rollback(errors.New("热加载失败"))
 	}
-	for _, group := range g.policy.Groups {
-		if err = g.controller(ctx, "DELETE", "/proxies/"+url.PathEscape(group.Name), nil, nil); err != nil {
-			return rollback(errors.New("解除手动固定失败"))
+	if preservePins {
+		if err = restorePins(ctx); err != nil {
+			return rollback(errors.New("恢复手动选择失败"))
+		}
+	} else {
+		for _, group := range policy.Groups {
+			if err = g.controller(ctx, "DELETE", "/proxies/"+url.PathEscape(group.Name), nil, nil); err != nil {
+				return rollback(errors.New("解除手动固定失败"))
+			}
 		}
 	}
-	if err = g.verifyPools(ctx, pools); err != nil {
+	if err = g.verifyPoolsMode(ctx, pools, preservePins); err != nil {
 		return rollback(err)
+	}
+
+	if change != nil {
+		if err = g.verifyRenderedDomainRules(ctx, next[0]); err != nil {
+			return rollback(err)
+		}
+		current, e := os.ReadFile(g.policyPath)
+		if e != nil || !bytes.Equal(current, change.Before) {
+			return rollback(errRoutingPolicyConflict)
+		}
+		if err = g.writePolicy(g.policyPath, change.After, 0600); err != nil {
+			return rollback(errors.New("策略文件保存失败"))
+		}
 	}
 	g.mu.Lock()
 	g.state.Backup = backup
@@ -437,18 +519,22 @@ func pruneRoutingBackups(dir string) {
 		p := filepath.Join(dir, names[0])
 		_ = os.Remove(filepath.Join(p, "config.yaml"))
 		_ = os.Remove(filepath.Join(p, "config.yaml.template"))
+		_ = os.Remove(filepath.Join(p, "policy.json"))
 		_ = os.Remove(p)
 		names = names[1:]
 	}
 }
 func (g *routingGuard) verifyPools(ctx context.Context, pools map[string][]string) error {
+	return g.verifyPoolsMode(ctx, pools, false)
+}
+func (g *routingGuard) verifyPoolsMode(ctx context.Context, pools map[string][]string, allowFixed bool) error {
 	var s routingProxySnapshot
 	if err := g.controller(ctx, "GET", "/proxies", nil, &s); err != nil {
 		return err
 	}
 	for name, nodes := range pools {
 		outer, ok := s.Proxies[name]
-		if !ok || outer.Type != "Fallback" || outer.Fixed != "" || len(outer.All) != len(nodes) {
+		if !ok || outer.Type != "Fallback" || (!allowFixed && outer.Fixed != "") || len(outer.All) != len(nodes) {
 			return fmt.Errorf("%s 自动回退状态不正确", name)
 		}
 		for i, node := range nodes {

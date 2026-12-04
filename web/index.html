@@ -50,6 +50,8 @@
           <span class="nav-icon" aria-hidden="true">◇</span>
           <span><strong>节点守护</strong><small>常用网站 · AI 美国线路</small></span>
         </button>
+        <button class="nav-item" type="button" data-nav-view="diagnose"><span class="nav-icon" aria-hidden="true">⌕</span><span><strong>访问诊断</strong><small>DNS 与实际选路</small></span></button>
+        <button class="nav-item" type="button" data-nav-view="policy"><span class="nav-icon" aria-hidden="true">⚙</span><span><strong>策略设置</strong><small>自动选路与域名规则</small></span></button>
         <button class="nav-item" type="button" data-nav-view="sessions">
           <span class="nav-icon" aria-hidden="true">⇄</span>
           <span><strong>网络会话</strong><small>实时流量路径</small></span>
@@ -351,6 +353,51 @@
           </section>
         </section>
 
+        <section class="page-view" data-page="diagnose" aria-labelledby="page-title">
+          <article class="panel tools-panel">
+            <div class="panel-heading"><div><p class="eyebrow">DNS · TLS · ROUTING</p><h2>定位访问问题</h2></div><span class="badge neutral">按需检测</span></div>
+            <p class="muted">对比各 DNS 的 A/AAAA 解析，以及普通出站和显式代理的 HTTPS 连接。只读检测，不修改网络配置、不保存页面正文。</p>
+            <form id="access-diagnostic-form" class="diagnostic-form">
+              <label>域名或网址<input id="access-domain" placeholder="例如 www.workbuddy.ai" autocomplete="off" required maxlength="2048"></label>
+              <label>设备 IP（可选）<input id="access-client" placeholder="例如 192.168.100.182" autocomplete="off"></label>
+              <button class="button primary" id="access-run" type="submit">开始诊断</button>
+            </form>
+            <p class="tiny">设备 IP 只筛选现有连接；本机探测不能替代手机的 DNS 证据。iCloud 专用代理或应用加密 DNS 需在客户端核对。</p>
+            <p id="access-config" class="muted"></p><p id="access-feedback" role="status" aria-live="polite"></p>
+          </article>
+          <div id="access-results" class="tool-results"></div>
+        </section>
+        <section class="page-view" data-page="policy" aria-labelledby="page-title">
+          <article class="panel tools-panel">
+            <div class="panel-heading"><div><p class="eyebrow">ROUTING POLICY</p><h2>自动选路参数</h2></div><span class="badge neutral">AI 美国规则优先保留</span></div>
+            <p class="muted">先预览，再保存。配置将经过内核校验、备份和热加载核对，失败自动回滚；修改预算保留今日已用量。</p>
+            <form id="web-policy-form">
+              <div class="policy-fields">
+                <label>轻量检测周期（秒）<input id="policy-check" type="number" min="30" max="600" step="1" required></label>
+                <label>带宽检测间隔（分钟）<input id="policy-quality" type="number" min="5" max="1440" step="1" required></label>
+                <label>切换冷却（分钟）<input id="policy-cooldown" type="number" min="5" max="1440" step="1" required></label>
+                <label>改善阈值（%）<input id="policy-improvement" type="number" min="10" max="80" step="1" required></label>
+                <label>每日测速预算（GiB）<input id="policy-budget" type="number" min="0.0078125" max="10" step="any" required></label>
+                <label>节点名称筛选（正则）<input id="policy-filter" maxlength="256" required></label>
+              </div>
+              <fieldset class="policy-region-field"><legend>候选地区（全不选表示不限，AI 不受此设置影响）</legend><div id="policy-regions" class="policy-regions"></div></fieldset>
+              <p class="tiny">候选变化在后续检测中逐步生效；不会为了套用筛选条件，立即换到未经验证的线路。</p>
+              <div class="section-heading"><div><h2>域名访问策略</h2><p class="muted">含子域模式覆盖 example.com 及其子域。DIRECT 表示由内核直连，不等同设备绕过 DNS 接管。</p></div></div>
+              <div class="domain-editor">
+                <label>域名<input id="policy-domain" placeholder="*.mathufo.com" maxlength="253"></label>
+                <label>匹配范围<select id="policy-match"><option value="suffix">域名及子域</option><option value="exact">仅此域名</option></select></label>
+                <label>访问方式<select id="policy-target"></select></label>
+                <button class="button secondary" id="policy-add-rule" type="button">添加规则</button>
+              </div>
+              <p id="policy-rule-feedback" class="form-error" role="status"></p>
+              <div id="policy-rule-list" class="domain-rule-list"></div>
+              <p class="tiny">规则按从上到下匹配；既有 AI 美国规则优先。删除本页规则后回到原有规则，不会清除订阅或手工配置。</p>
+              <div class="policy-actions"><button class="button secondary" type="submit" id="policy-preview">预览变更</button><button class="button primary" type="button" id="policy-apply" disabled>保存并应用</button><button class="button ghost" type="button" id="policy-reload">重新载入</button></div>
+              <p id="policy-feedback" role="status" aria-live="polite"></p>
+            </form>
+            <div id="policy-preview-output" class="policy-preview-output"></div>
+          </article>
+        </section>
         <section class="page-view" data-page="sessions" aria-labelledby="page-title">
           <section class="panel console-panel">
             <div class="panel-heading console-heading">
@@ -430,6 +477,8 @@
   </div>
 
   <script src="/routing-view.js" defer></script>
+  <script src="/policy-view.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/tools.js" defer></script>
 </body>
 </html>

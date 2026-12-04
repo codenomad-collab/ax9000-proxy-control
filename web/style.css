@@ -608,3 +608,41 @@ tr:hover td { background: rgba(255,255,255,.018); }
   .quality-budget-form { grid-template-columns: minmax(0, 1fr); }
   .quality-budget-actions { align-items: center; }
 }
+
+/* Access diagnostics and policy editor share the existing console panels. */
+.tools-panel { padding:28px; margin-bottom:20px; min-width:0; }
+.tools-panel h3 { margin:22px 0 12px; font-size:16px; }
+.diagnostic-form,.domain-editor { display:grid;grid-template-columns:2fr 1.3fr auto;gap:16px;align-items:end;margin:24px 0 16px; }
+.domain-editor {grid-template-columns:2fr 1fr 1.4fr auto;}
+.diagnostic-form label,.policy-fields label,.domain-editor label {display:flex;flex-direction:column;gap:8px;color:var(--muted);font-size:13px;}
+.policy-fields {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin:24px 0;}
+.tools-panel input,.tools-panel select { min-width:0;max-width:100%; }
+.tools-panel select {background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px;font:inherit;}
+.policy-region-field {border:1px solid var(--line);border-radius:12px;margin:20px 0;padding:16px;}
+.policy-region-field legend {font-size:13px;color:var(--muted);padding:0 6px;}
+.policy-regions {display:flex;flex-wrap:wrap;gap:12px 20px;}
+.policy-regions label {display:flex;align-items:center;gap:7px;font-size:13px;}
+.policy-regions input {width:16px;height:16px;margin:0;}
+.domain-rule-row {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere;}
+.domain-rule-row .subvalue {display:block;margin-top:6px;}
+.domain-rule-actions,.policy-actions {display:flex;gap:8px;flex-wrap:wrap;}
+.domain-rule-actions .button {padding:8px 10px;}
+.policy-actions {margin-top:26px;}
+.empty-tool-state {padding:20px 0;}
+.policy-preview-output:empty {display:none;}
+.policy-preview-output {border-top:1px solid var(--line);margin-top:24px;padding-top:8px;}
+.policy-change {display:grid;grid-template-columns:1fr 2fr 2fr;gap:14px;padding:14px 0;border-bottom:1px solid var(--line);font-size:13px;overflow-wrap:anywhere;}
+.policy-change span {white-space:pre-wrap;}
+.tool-results {display:grid;gap:0;min-width:0;}
+.tool-table-wrap {overflow-x:auto;max-width:100%;min-width:0;}
+.tool-table {min-width:0;width:100%;border-collapse:collapse;table-layout:auto;font-size:13px;}
+.tool-table th,.tool-table td {text-align:left;padding:14px 10px;vertical-align:top;border-bottom:1px solid var(--line);overflow-wrap:anywhere;}
+.tool-table small {display:block;color:var(--muted);margin-top:5px;}
+.diagnostic-probe-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-bottom:20px;}
+.diagnostic-probe-grid>.panel {padding:24px;min-width:0;}
+.probe-metrics {display:flex;gap:24px;flex-wrap:wrap;}
+.probe-metrics dt {font-size:12px;color:var(--muted);}
+.probe-metrics dd {margin:6px 0;font-size:15px;}
+.probe-route {overflow-wrap:anywhere;line-height:1.7;}
+@media(max-width:1000px){.policy-fields{grid-template-columns:repeat(2,minmax(0,1fr));}.domain-editor{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:620px){.tools-panel{padding:20px;}.diagnostic-form,.domain-editor,.policy-fields,.diagnostic-probe-grid{grid-template-columns:1fr;}.domain-rule-row{align-items:flex-start;flex-direction:column;}.policy-change{grid-template-columns:1fr;}.tool-table th,.tool-table td{padding:12px 6px;}.policy-actions>.button{flex:1;}}

@@ -24,6 +24,8 @@ const pageMeta = {
   overview: ["COMMAND CENTER", "运行总览", "先确认当前代理模式和服务健康，再进入具体栏目处理问题。"],
   resources: ["ROUTER HEALTH", "资源监控", "查看 CPU、内存、存储、Mesh 拓扑、有线协商状态和关键接口实时速率。"],
   guard: ["ROUTE HEALTH", "节点守护", "管理常用网站自动选路与 ChatGPT、Claude、GitHub 的美国线路。"],
+  diagnose:["ACCESS DIAGNOSTICS","访问诊断","分别核对DNS解析、HTTPS连接与可观察到的实际访问路径。"],
+  policy:["POLICY SETTINGS","策略设置","预览并修改自动选路参数与域名规则，保留AI美国线路和国内直连规则。"],
   sessions: ["TRAFFIC INSPECTOR", "网络会话", "核对设备、目标域名、命中规则和实际出口路径。"],
   logs: ["OPERATIONS", "运行日志", "查看控制操作、服务运行和路由器故障信息。"],
 };
@@ -287,7 +289,7 @@ function renderRoutingGuard(data) {
   $("#quality-interval").textContent = data.configured ? `${data.check_seconds} 秒` : "—";
   $("#quality-last").textContent = data.last_check && !data.last_check.startsWith("0001-") ? formatTime(data.last_check) : "等待首次检查";
   $("#quality-budget").textContent = data.configured ? `${formatBytes(data.spent_bytes || 0)} / ${formatBytes(data.budget_bytes || 0)}` : "—";
-  $("#quality-cooldown").textContent = data.configured ? `${Math.round(data.cooldown_seconds / 60)} 分钟 · 优于 30%` : "—";
+  $("#quality-cooldown").textContent = data.configured ? `${Math.round(data.cooldown_seconds / 60)} 分钟 · 优于 ${data.improvement_percent || 30}%` : "—";
   $("#quality-message").textContent = data.message || "带宽检测按活跃业务触发；暂停调整后，内核故障回退仍继续。";
   const groups = ["YOUTUBE-2K", "X-STABLE", "GOOGLE-AUTO", "AUTO"].map((name) => data.groups && data.groups[name]).filter(Boolean);
   $("#quality-groups").innerHTML = groups.map((g) => {
@@ -844,6 +846,8 @@ async function refreshActiveView() {
     case "guard":
       await refreshNodeGuard();
       break;
+    case "diagnose": await refreshAccessConfig(); break;
+    case "policy": await refreshWebPolicy(); break;
     case "sessions":
       await refreshSessions();
       break;
@@ -904,5 +908,3 @@ setInterval(() => { if (state.visible && state.csrf && !state.sshBusy && state.a
 setInterval(() => { if (state.visible && state.csrf && !state.busy && state.activeView === "sessions") refreshSessions(); }, 2000);
 setInterval(() => { if (state.visible && state.csrf && !state.busy && state.activeView === "logs") refreshLogs(); }, 5000);
 setInterval(() => { if (state.visible && state.csrf && !state.guardBusy && ["overview", "guard"].includes(state.activeView)) refreshNodeGuard(); }, 5000);
-
-restoreSession();

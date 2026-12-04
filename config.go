@@ -31,6 +31,7 @@ type Config struct {
 	MeshNodesPath          string   `json:"mesh_nodes_path"`
 	WANInterface           string   `json:"wan_interface"`
 	ExternalStorage        string   `json:"external_storage"`
+	DHCPConfigPath         string   `json:"dhcp_config_path,omitempty"`
 	PasswordSalt           string   `json:"password_salt"`
 	PasswordSHA256         string   `json:"password_sha256"`
 	SessionTTLMinutes      int      `json:"session_ttl_minutes"`
@@ -62,6 +63,7 @@ func defaultConfig() Config {
 		NetworkConfigPath:   "/etc/config/network",
 		MeshConfigPath:      "/etc/config/xiaoqiang",
 		MeshNodesPath:       "",
+		DHCPConfigPath:      "/etc/config/dhcp",
 		SessionTTLMinutes:   720,
 		MaxSessions:         300,
 		MaxLogLines:         250,
@@ -101,6 +103,7 @@ func (c Config) validate() error {
 		"node_guard_log_path":       c.NodeGuardLogPath,
 		"node_guard_cron_path":      c.NodeGuardCronPath,
 		"routing_guard_policy_path": c.RoutingGuardPolicyPath,
+		"dhcp_config_path":          c.DHCPConfigPath,
 	} {
 		if path == "" && name != "node_guard_cron_path" {
 			continue

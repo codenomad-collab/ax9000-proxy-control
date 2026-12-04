@@ -22,6 +22,7 @@ type App struct {
 	actionMu     sync.Mutex
 	nodeGuardMu  sync.Mutex
 	sshMu        sync.Mutex
+	diagnosticMu sync.Mutex
 	targetMu     sync.Mutex
 	targets      []netip.Prefix
 	targetAt     time.Time
@@ -118,6 +119,10 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/routing-guard", a.requireAuth(a.handleRoutingGuard))
 	mux.HandleFunc("/api/routing-guard/action", a.requireAuth(a.handleRoutingGuardAction))
 	mux.HandleFunc("/api/routing-guard/budget", a.requireAuth(a.handleRoutingBudget))
+	mux.HandleFunc("/api/policy", a.requireAuth(a.handleWebPolicy))
+	mux.HandleFunc("/api/policy/preview", a.requireAuth(a.handleWebPolicyPreview))
+	mux.HandleFunc("/api/policy/apply", a.requireAuth(a.handleWebPolicyApply))
+	mux.HandleFunc("/api/access-diagnostics", a.requireAuth(a.handleAccessDiagnostics))
 	mux.HandleFunc("/api/ssh", a.requireAuth(a.handleSSHStatus))
 	mux.HandleFunc("/api/ssh/action", a.requireAuth(a.handleSSHAction))
 
@@ -127,10 +132,11 @@ func (a *App) routes() http.Handler {
 	}
 	static := http.FileServer(http.FS(assets))
 	allowedAssets := map[string]struct{}{
-		"/":                     {},
-		"/index.html":           {},
-		"/app.js":               {},
-		"/routing-view.js":      {},
+		"/":                {},
+		"/index.html":      {},
+		"/app.js":          {},
+		"/routing-view.js": {},
+		"/policy-view.js":  {}, "/tools.js": {},
 		"/style.css":            {},
 		"/favicon-16.png":       {},
 		"/favicon-32.png":       {},

@@ -92,10 +92,15 @@ func routingSampleErrorText(kind string) string {
 }
 
 func routingPairedWins(candidate, current routingSample, group string) bool {
+	return routingPairedWinsThreshold(candidate, current, group, 30)
+}
+func routingPairedWinsThreshold(candidate, current routingSample, group string, percent int) bool {
+	factor := 1 + float64(percent)/100
+	imageFactor := 1 - float64(percent)/100
 	if len(candidate.Rounds) != 2 || len(current.Rounds) != 2 {
 		return false
 	}
-	videoWins := candidate.Rounds[0] > current.Rounds[0]*1.3 && candidate.Rounds[1] > current.Rounds[1]*1.3
+	videoWins := candidate.Rounds[0] > current.Rounds[0]*factor && candidate.Rounds[1] > current.Rounds[1]*factor
 	if group != "X-STABLE" {
 		return videoWins
 	}
@@ -105,7 +110,7 @@ func routingPairedWins(candidate, current routingSample, group string) bool {
 	imageStable, imageWins, videoStable := true, true, true
 	for i := range 2 {
 		imageStable = imageStable && candidate.ImageRoundsMS[i] <= current.ImageRoundsMS[i]*1.3+50
-		imageWins = imageWins && candidate.ImageRoundsMS[i] < current.ImageRoundsMS[i]*.7
+		imageWins = imageWins && candidate.ImageRoundsMS[i] < current.ImageRoundsMS[i]*imageFactor
 		videoStable = videoStable && candidate.Rounds[i] >= current.Rounds[i]*.9
 	}
 	return (videoWins && imageStable) || (imageWins && videoStable)
@@ -151,7 +156,7 @@ func (g *routingGuard) applyQualityPreferencesLocked(pools map[string][]string, 
 					continue
 				}
 			}
-			wins := routingSampleFresh(old, now) && routingPairedWins(v, old, p.Name)
+			wins := routingSampleFresh(old, now) && routingPairedWinsThreshold(v, old, p.Name, routingImprovement(g.policy))
 			candidateScore := routingQualityScore(v, p.Name)
 			if (wins || failed) && candidateScore > score {
 				best, score = m.Name, candidateScore
@@ -162,7 +167,7 @@ func (g *routingGuard) applyQualityPreferencesLocked(pools map[string][]string, 
 			if len(pools[p.Name]) > 3 {
 				pools[p.Name] = pools[p.Name][:3]
 			}
-			s.Reason = "两轮下载均优于当前线路30%以上"
+			s.Reason = "两轮下载达到设定的改善阈值"
 			if p.Name == "X-STABLE" {
 				s.Reason = "两轮 X 图片与视频验证确认改善，另一项未明显退化"
 			}

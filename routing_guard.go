@@ -100,6 +100,8 @@ type routingGuard struct {
 	policyRevision        string
 	previousBudget        int64
 	writePolicy           func(string, []byte, os.FileMode) error
+	policyWake            chan struct{}
+	validateConfig        func(context.Context, string, string) error
 }
 type routingMeasurement struct {
 	Name  string
@@ -108,7 +110,7 @@ type routingMeasurement struct {
 }
 
 func newRoutingGuard(app *App) *routingGuard {
-	g := &routingGuard{app: app, policyPath: app.cfg.RoutingGuardPolicyPath, traffic: map[string]int64{}, writePolicy: writeFileAtomic}
+	g := &routingGuard{app: app, policyPath: app.cfg.RoutingGuardPolicyPath, traffic: map[string]int64{}, writePolicy: writeFileAtomic, policyWake: make(chan struct{}, 1)}
 	if g.policyPath == "" {
 		return g
 	}
@@ -165,14 +167,23 @@ func (g *routingGuard) start(ctx context.Context) {
 		case <-timer.C:
 		}
 		g.run(ctx, false)
-		ticker := time.NewTicker(time.Duration(g.policy.CheckSeconds) * time.Second)
-		defer ticker.Stop()
 		for {
+			g.mu.RLock()
+			interval := g.policy.CheckSeconds
+			g.mu.RUnlock()
+			timer.Reset(time.Duration(interval) * time.Second)
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				g.run(ctx, false)
+			case <-g.policyWake:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
 			}
 		}
 	}()
@@ -221,6 +232,7 @@ func (g *routingGuard) status() map[string]any {
 	s["quality_seconds"] = g.policy.QualitySeconds
 	s["budget_bytes"] = g.policy.DailyBytes
 	s["cooldown_seconds"] = g.policy.CooldownSeconds
+	s["improvement_percent"] = routingImprovement(g.policy)
 	s["probe_bytes"] = g.policy.ProbeBytes
 	s["min_budget_bytes"] = g.policy.ProbeBytes
 	s["max_budget_bytes"] = routingMaxDailyBytes
@@ -332,7 +344,7 @@ func (g *routingGuard) eligible(nodes []routingProxy) []routingProxy {
 		if n.Type != "Vless" && n.Type != "Hysteria2" {
 			continue
 		}
-		if !filter.MatchString(n.Name) || strings.Contains(n.Name, "避免晚高峰") || strings.Contains(n.Name, "合适下载") {
+		if (len(g.policy.AllowedRegions) > 0 && !containsString(g.policy.AllowedRegions, routingRegion(n.Name))) || !filter.MatchString(n.Name) || strings.Contains(n.Name, "避免晚高峰") || strings.Contains(n.Name, "合适下载") {
 			continue
 		}
 		out = append(out, n)
@@ -418,13 +430,16 @@ func routingCountry(n string) string {
 	return ""
 }
 func routingShouldPromote(s *routingGroupState, current, best routingMeasurement, now time.Time, cooldown time.Duration) bool {
+	return routingShouldPromoteThreshold(s, current, best, now, cooldown, 30)
+}
+func routingShouldPromoteThreshold(s *routingGroupState, current, best routingMeasurement, now time.Time, cooldown time.Duration, percent int) bool {
 	if !best.Good {
 		return false
 	}
 	if !current.Good {
 		return s.Failures >= 2
 	} // hard failure may bypass cooldown
-	if best.Name == current.Name || now.Sub(s.LastSwitch) < cooldown || float64(best.Delay) > float64(current.Delay)*.7 {
+	if best.Name == current.Name || now.Sub(s.LastSwitch) < cooldown || float64(best.Delay) > float64(current.Delay)*(1-float64(percent)/100) {
 		s.Challenger = ""
 		s.Streak = 0
 		return false
@@ -610,7 +625,7 @@ func (g *routingGuard) runGroup(parent context.Context, force bool, requestedGro
 				break
 			}
 			promoted := ""
-			if routingShouldPromote(s, cur, best, time.Now(), time.Duration(g.policy.CooldownSeconds)*time.Second) {
+			if routingShouldPromoteThreshold(s, cur, best, time.Now(), time.Duration(g.policy.CooldownSeconds)*time.Second, routingImprovement(g.policy)) {
 				promoted = best.Name
 				s.Reason = "两轮检测确认线路更好"
 			}
@@ -835,6 +850,13 @@ func (a *App) handleRoutingGuardAction(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "只支持对已配置的业务分组立即检测")
 			return
 		}
+	}
+	if req.Action == "disable" || req.Action == "enable" || req.Action == "restore" {
+		if !a.actionMu.TryLock() {
+			writeError(w, 409, "代理配置正在更新，请稍后重试")
+			return
+		}
+		defer a.actionMu.Unlock()
 	}
 	switch req.Action {
 	case "disable":
