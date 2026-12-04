@@ -24,5 +24,6 @@
     if (p.status === 'ok') return p.http_status >= 400 ? '已收到站点响应' : '连接完成';
     return {tcp:'TCP 失败',proxy_connect:'代理连接失败',tls:'TLS / 证书失败',http:'HTTPS 响应失败',dns:'DNS 未就绪'}[p.stage] || '检测未完成';
   }
-  return {domain, changes, probeLabel};
+  function formatChain(chains) { return [...(chains || [])].reverse().join(' → '); }
+  return {domain, changes, probeLabel, formatChain};
 });
