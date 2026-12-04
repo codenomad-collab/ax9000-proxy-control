@@ -436,9 +436,76 @@ func TestRoutingPolicyAcceptsTwoGiBBudgetAndKeepsUsage(t *testing.T) {
 	if restarted.state.Spent != (256<<20)+(8<<20) {
 		t.Fatal("reservation did not retain previous usage")
 	}
-	policy.DailyBytes = (2 << 30) + 1
+	policy.DailyBytes = (10 << 30) + 1
 	write()
 	if _, e = loadRoutingPolicy(path); e == nil {
 		t.Fatal("unsupported upper limit accepted")
+	}
+}
+
+func TestRoutingBudgetIncreaseToTenGiBPreservesSpend(t *testing.T) {
+	root := t.TempDir()
+	policy := routingTestPolicy(root)
+	policy.DailyBytes = 2 << 30
+	path := filepath.Join(root, "policy.json")
+	write := func() {
+		t.Helper()
+		b, err := json.Marshal(policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	app := &App{cfg: Config{RoutingGuardPolicyPath: path}, audit: newAuditLog(10)}
+	before := newRoutingGuard(app)
+	before.state.Day = before.day()
+	before.state.Spent = (2 << 30) - policy.ProbeBytes
+	if err := before.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+
+	policy.DailyBytes = 10 << 30
+	write()
+	after := newRoutingGuard(app)
+	if !after.configured || after.policy.DailyBytes != 10<<30 {
+		t.Fatal("10GiB budget was not loaded", after.initError)
+	}
+	if after.state.Spent != before.state.Spent {
+		t.Fatal("increasing budget reset existing spend")
+	}
+	for range 2 {
+		if err := after.reserveProbe(); err != nil {
+			t.Fatal("could not reserve beyond old 2GiB limit", err)
+		}
+	}
+	if after.state.Spent != (2<<30)+policy.ProbeBytes {
+		t.Fatal("new reservations did not retain existing spend")
+	}
+	restarted := newRoutingGuard(app)
+	if restarted.state.Spent != after.state.Spent {
+		t.Fatal("restart reset spend after budget increase")
+	}
+
+	restarted.state.Spent = (10 << 30) - policy.ProbeBytes
+	if err := restarted.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.reserveProbe(); err != nil {
+		t.Fatal("last reservation within 10GiB was rejected", err)
+	}
+	if err := restarted.reserveProbe(); err == nil || restarted.state.Spent != 10<<30 {
+		t.Fatal("10GiB budget did not stop excess reservations")
+	}
+	exhausted := newRoutingGuard(app)
+	if err := exhausted.reserveProbe(); err == nil || exhausted.state.Spent != 10<<30 {
+		t.Fatal("restart bypassed exhausted 10GiB budget")
+	}
+	policy.DailyBytes++
+	write()
+	if _, err := loadRoutingPolicy(path); err == nil {
+		t.Fatal("budget above 10GiB was accepted")
 	}
 }
