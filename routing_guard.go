@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,9 +33,13 @@ type routingProxySnapshot struct {
 	Proxies map[string]routingProxy `json:"proxies"`
 }
 type routingSample struct {
-	Mbps   float64   `json:"mbps"`
-	At     time.Time `json:"at"`
-	Rounds []float64 `json:"rounds"`
+	Mbps            float64   `json:"mbps"`
+	At              time.Time `json:"at"`
+	Rounds          []float64 `json:"rounds"`
+	Kind            string    `json:"kind,omitempty"`
+	ImageRoundsMS   []float64 `json:"image_rounds_ms,omitempty"`
+	NetworkFailures int       `json:"network_failures,omitempty"`
+	Error           string    `json:"error,omitempty"`
 }
 type routingGroupState struct {
 	Label       string    `json:"label"`
@@ -50,6 +55,13 @@ type routingGroupState struct {
 	Challenger  string    `json:"challenger,omitempty"`
 	Streak      int       `json:"streak,omitempty"`
 	WeakWindows int       `json:"weak_windows,omitempty"`
+	SampleState string    `json:"sample_state,omitempty"`
+	SampleKind  string    `json:"sample_kind,omitempty"`
+	SampleAge   int64     `json:"sample_age_seconds"`
+	SampleTTL   int64     `json:"sample_ttl_seconds"`
+	SampleError string    `json:"sample_error,omitempty"`
+	ImageMS     float64   `json:"image_ms,omitempty"`
+	MediaReady  bool      `json:"media_probe_configured,omitempty"`
 }
 type routingEvent struct {
 	Time    time.Time `json:"time"`
@@ -85,6 +97,9 @@ type routingGuard struct {
 	traffic               map[string]int64
 	turn                  int
 	trafficAt             time.Time
+	policyRevision        string
+	previousBudget        int64
+	writePolicy           func(string, []byte, os.FileMode) error
 }
 type routingMeasurement struct {
 	Name  string
@@ -93,16 +108,22 @@ type routingMeasurement struct {
 }
 
 func newRoutingGuard(app *App) *routingGuard {
-	g := &routingGuard{app: app, policyPath: app.cfg.RoutingGuardPolicyPath, traffic: map[string]int64{}}
+	g := &routingGuard{app: app, policyPath: app.cfg.RoutingGuardPolicyPath, traffic: map[string]int64{}, writePolicy: writeFileAtomic}
 	if g.policyPath == "" {
 		return g
 	}
-	p, err := loadRoutingPolicy(g.policyPath)
+	policyBytes, err := os.ReadFile(g.policyPath)
+	if err != nil {
+		g.initError = err.Error()
+		return g
+	}
+	p, err := parseRoutingPolicy(policyBytes)
 	if err != nil {
 		g.initError = err.Error()
 		return g
 	}
 	g.policy = p
+	g.policyRevision = fmt.Sprintf("%x", sha256.Sum256(policyBytes))
 	g.configured = true
 	g.statePath = g.policyPath + ".state.json"
 	g.state = routingState{Schema: 1, Enabled: p.Enabled, Groups: map[string]*routingGroupState{}, Samples: map[string]routingSample{}, Events: []routingEvent{}}
@@ -201,6 +222,19 @@ func (g *routingGuard) status() map[string]any {
 	s["budget_bytes"] = g.policy.DailyBytes
 	s["cooldown_seconds"] = g.policy.CooldownSeconds
 	s["probe_bytes"] = g.policy.ProbeBytes
+	s["min_budget_bytes"] = g.policy.ProbeBytes
+	s["max_budget_bytes"] = routingMaxDailyBytes
+	s["policy_revision"] = g.policyRevision
+	s["previous_budget_bytes"] = g.previousBudget
+	groups := make(map[string]*routingGroupState, len(g.policy.Groups))
+	for _, policy := range g.policy.Groups {
+		if saved := g.state.Groups[policy.Name]; saved != nil {
+			copy := *saved
+			g.describeSampleLocked(&copy, policy, time.Now())
+			groups[policy.Name] = &copy
+		}
+	}
+	s["groups"] = groups
 	if g.initError != "" {
 		s["message"] = g.initError
 	}
@@ -226,6 +260,10 @@ func (g *routingGuard) event(name, msg string) {
 	g.app.audit.add("info", "smart-routing", msg)
 }
 func (g *routingGuard) reserveProbe() error {
+	return g.reserveBytes(g.policy.ProbeBytes)
+}
+
+func (g *routingGuard) reserveBytes(size int64) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.budgetError {
@@ -236,13 +274,13 @@ func (g *routingGuard) reserveProbe() error {
 		g.state.Day = day
 		g.state.Spent = 0
 	}
-	if g.state.Spent+g.policy.ProbeBytes > g.policy.DailyBytes {
+	if size <= 0 || size > g.policy.DailyBytes-g.state.Spent {
 		return errors.New("今日测速预算已用完，继续使用轻量探测和内核故障回退")
 	}
 	// Reserve before any network request. Failed/partial probes remain charged:
 	// restart or power loss cannot silently reset the daily cap.
 	old := g.state.Spent
-	g.state.Spent += g.policy.ProbeBytes
+	g.state.Spent += size
 	if e := g.saveLocked(); e != nil {
 		g.state.Spent = old
 		g.budgetError = true
@@ -400,6 +438,10 @@ func routingShouldPromote(s *routingGroupState, current, best routingMeasurement
 	return s.Streak >= 2
 }
 func (g *routingGuard) run(parent context.Context, force bool) {
+	g.runGroup(parent, force, "")
+}
+
+func (g *routingGuard) runGroup(parent context.Context, force bool, requestedGroup string) {
 	if !g.configured || !g.runMu.TryLock() {
 		return
 	}
@@ -469,7 +511,7 @@ func (g *routingGuard) run(parent context.Context, force bool) {
 						if seen && c.Download > old {
 							trafficBytes[p.Name] += c.Download - old
 							h := c.Metadata.Host
-							if strings.HasSuffix(h, ".googlevideo.com") || h == "video.twimg.com" || strings.HasSuffix(h, ".video.twimg.com") {
+							if routingVideoHost(h) {
 								mediaBytes[p.Name] += c.Download - old
 							}
 						}
@@ -492,6 +534,9 @@ func (g *routingGuard) run(parent context.Context, force bool) {
 	}
 	measurements := map[string][]routingMeasurement{}
 	for _, p := range g.policy.Groups {
+		if requestedGroup != "" && p.Name != requestedGroup {
+			continue
+		}
 		current := routingActual(snap, p.Name)
 		names := append([]string{current}, pools[p.Name]...)
 		limit := 1
@@ -544,11 +589,14 @@ func (g *routingGuard) run(parent context.Context, force bool) {
 			verified := []string{}
 			// Unknown video nodes need a payload measurement before they enter the pool.
 			for _, n := range good {
-				if v, ok := g.state.Samples[n]; ok && time.Since(v.At) < time.Hour && v.Mbps > 0 {
+				if v := g.groupSampleLocked(p.Name, n); routingSampleFresh(v, time.Now()) {
 					verified = append(verified, n)
 				}
 			}
 			next = routingStablePool(pools[p.Name], "", allNames, verified)
+		} else if p.Name == "X-STABLE" {
+			// Latency checks maintain reachability; media evidence decides upgrades.
+			next = routingStablePool(pools[p.Name], "", allNames, good)
 		} else {
 			best := routingMeasurement{}
 			for _, m := range results {
@@ -578,8 +626,8 @@ func (g *routingGuard) run(parent context.Context, force bool) {
 		g.mu.Unlock()
 	}
 	g.turn++
-	// Payload tests run only with real recent traffic (or an explicit check), and
-	// are shared between services. Idle connection presence is not slow bandwidth.
+	// Payload tests run only with real recent traffic (or an explicit check).
+	// Results are isolated per service; idle presence is not slow bandwidth.
 	qualityDue := force || g.lastQuality.IsZero() || time.Since(g.lastQuality) >= time.Duration(g.policy.QualitySeconds)*time.Second
 	g.mu.RLock()
 	for _, s := range g.state.Groups {
@@ -597,10 +645,16 @@ func (g *routingGuard) run(parent context.Context, force bool) {
 			if urgentA != urgentB {
 				return urgentA
 			}
-			return g.state.Samples[a.Current].At.Before(g.state.Samples[b.Current].At)
+			return g.groupSampleLocked(qualityGroups[i].Name, a.Current).At.Before(g.groupSampleLocked(qualityGroups[j].Name, b.Current).At)
 		})
 		g.mu.RUnlock()
 		for _, p := range qualityGroups {
+			if p.Name == "X-STABLE" && !routingMediaReady(p) {
+				continue
+			}
+			if requestedGroup != "" && p.Name != requestedGroup {
+				continue
+			}
 			if !force && !active[p.Name] {
 				continue
 			}
@@ -621,71 +675,15 @@ func (g *routingGuard) run(parent context.Context, force bool) {
 				candidates = candidates[:3]
 			}
 			if len(candidates) > 0 {
-				g.quality(ctx, candidates)
+				g.quality(ctx, p, candidates)
 				g.lastQuality = time.Now()
 			}
 			break // at most one bounded batch per cycle, not four parallel speed tests
 		}
 	}
-	// Reorder video only when BOTH paired download rounds beat current by 30%.
+	// Reorder only from fresh paired evidence for the same business.
 	g.mu.Lock()
-	for _, p := range g.policy.Groups {
-		s := g.state.Groups[p.Name]
-		sample := g.state.Samples[s.Current]
-		s.Mbps = sample.Mbps
-		s.SampledAt = sample.At
-		if p.Name != "YOUTUBE-2K" {
-			continue
-		}
-		old := sample
-		if time.Since(s.LastSwitch) < time.Duration(g.policy.CooldownSeconds)*time.Second {
-			continue
-		}
-		best := s.Current
-		bestSample := old
-		if s.Failures >= 2 {
-			bestSample.Mbps = 0
-		}
-		for n, v := range g.state.Samples {
-			if !allNames[n] || time.Since(v.At) > 45*time.Minute || len(v.Rounds) != 2 || v.Mbps <= 0 {
-				continue
-			}
-			// Only candidates validated against the YouTube target can be promoted.
-			healthy := false
-			for _, m := range measurements[p.Name] {
-				if m.Name == n && m.Good {
-					healthy = true
-				}
-			}
-			if !healthy {
-				continue
-			}
-			wins := len(old.Rounds) == 2 && v.Rounds[0] > old.Rounds[0]*1.3 && v.Rounds[1] > old.Rounds[1]*1.3
-			if (wins || s.Failures >= 2) && v.Mbps > bestSample.Mbps {
-				best = n
-				bestSample = v
-			}
-		}
-		if best != "" && best != s.Current {
-			pools[p.Name] = uniqueNames(append([]string{best}, pools[p.Name]...))
-			if len(pools[p.Name]) > 3 {
-				pools[p.Name] = pools[p.Name][:3]
-			}
-			s.Reason = "两轮下载均优于当前线路30%以上"
-			if s.Failures >= 2 {
-				s.Reason = "当前线路连续异常，选择已验证候选"
-			}
-		}
-		clean := []string{}
-		for _, n := range pools[p.Name] {
-			if allNames[n] {
-				clean = append(clean, n)
-			}
-		}
-		if len(clean) > 0 {
-			pools[p.Name] = clean
-		}
-	}
+	g.applyQualityPreferencesLocked(pools, measurements, allNames, time.Now(), requestedGroup)
 	g.mu.Unlock()
 	if g.enabled() {
 		if err := g.applyPools(ctx, pools); err != nil {
@@ -703,7 +701,7 @@ func (g *routingGuard) run(parent context.Context, force bool) {
 				changed = true
 				if len(old) > 0 && old[0] != s.Nodes[0] {
 					s.LastSwitch = time.Now()
-					if s.Failures >= 2 || p.Name == "YOUTUBE-2K" {
+					if s.Failures >= 2 || p.Name == "YOUTUBE-2K" || p.Name == "X-STABLE" {
 						reconnect[p.Name] = s.Current
 					}
 					g.state.Events = append(g.state.Events, routingEvent{Time: time.Now(), Group: p.Name, Message: s.Label + " 候选首选改为 " + s.Nodes[0]})
@@ -811,7 +809,10 @@ func (a *App) handleRoutingGuardAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 405, "只支持 POST")
 		return
 	}
-	var req actionRequest
+	var req struct {
+		Action string `json:"action"`
+		Group  string `json:"group,omitempty"`
+	}
 	if decodeJSON(r, &req, 4096) != nil {
 		writeError(w, 400, "请求格式错误")
 		return
@@ -820,6 +821,20 @@ func (a *App) handleRoutingGuardAction(w http.ResponseWriter, r *http.Request) {
 	if !g.configured {
 		writeError(w, 409, "质量守护尚未配置")
 		return
+	}
+	if req.Group != "" {
+		found := false
+		for _, p := range g.policy.Groups {
+			found = found || p.Name == req.Group
+			if p.Name == req.Group && p.Name == "X-STABLE" && !routingMediaReady(p) {
+				writeError(w, 409, "尚未配置公开的 X 图片和视频样本")
+				return
+			}
+		}
+		if req.Action != "run" || !found {
+			writeError(w, 400, "只支持对已配置的业务分组立即检测")
+			return
+		}
 	}
 	switch req.Action {
 	case "disable":
@@ -839,7 +854,7 @@ func (a *App) handleRoutingGuardAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.runMu.Unlock()
-		go g.run(context.Background(), true)
+		go g.runGroup(context.Background(), true, req.Group)
 	default:
 		writeError(w, 400, "不支持的质量守护操作")
 		return

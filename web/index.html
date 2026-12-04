@@ -272,6 +272,22 @@
               <div><span>切换保护</span><strong id="quality-cooldown">—</strong></div>
             </div>
             <p id="quality-message" class="muted">等待质量守护状态</p>
+            <details class="quality-settings">
+              <summary>每日测速预算设置</summary>
+              <form id="quality-budget-form" class="quality-budget-form">
+                <div class="quality-budget-field">
+                  <label for="quality-budget-input">每日上限（GiB）</label>
+                  <input id="quality-budget-input" name="budget" type="number" step="any" min="0.0078125" max="10" inputmode="decimal" required aria-describedby="quality-budget-hint quality-budget-feedback">
+                </div>
+                <div class="quality-budget-actions">
+                  <button id="quality-budget-save" class="button primary" type="submit">保存预算</button>
+                  <button id="quality-budget-reset" class="button secondary" type="button">重新载入</button>
+                  <button id="quality-budget-undo" class="button ghost hidden" type="button">撤回上次修改</button>
+                </div>
+                <p id="quality-budget-hint" class="form-hint">即时生效，保留今日已用量。降低上限不会退回已用量；预算不包含轻量检查和协议开销。</p>
+                <p id="quality-budget-feedback" class="quality-budget-feedback" role="status" aria-live="polite"></p>
+              </form>
+            </details>
             <div id="quality-groups" class="guard-detail-grid quality-layout"></div>
             <div class="guard-actions">
               <button class="button primary" type="button" data-quality-action="run">立即检测</button>
@@ -413,6 +429,7 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
 
+  <script src="/routing-view.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

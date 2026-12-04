@@ -117,6 +117,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/node-guard/action", a.requireAuth(a.handleNodeGuardAction))
 	mux.HandleFunc("/api/routing-guard", a.requireAuth(a.handleRoutingGuard))
 	mux.HandleFunc("/api/routing-guard/action", a.requireAuth(a.handleRoutingGuardAction))
+	mux.HandleFunc("/api/routing-guard/budget", a.requireAuth(a.handleRoutingBudget))
 	mux.HandleFunc("/api/ssh", a.requireAuth(a.handleSSHStatus))
 	mux.HandleFunc("/api/ssh/action", a.requireAuth(a.handleSSHAction))
 
@@ -129,6 +130,7 @@ func (a *App) routes() http.Handler {
 		"/":                     {},
 		"/index.html":           {},
 		"/app.js":               {},
+		"/routing-view.js":      {},
 		"/style.css":            {},
 		"/favicon-16.png":       {},
 		"/favicon-32.png":       {},

@@ -8,6 +8,10 @@ const state = {
   logService: "all",
   busy: false,
   guardBusy: false,
+  budgetBusy: false,
+  budgetDirty: false,
+  budgetRevision: "",
+  routing: null,
   sshBusy: false,
   visible: true,
   toastTimer: null,
@@ -65,7 +69,11 @@ async function api(path, options = {}) {
     showLogin();
     throw new Error("登录已失效");
   }
-  if (!response.ok) throw new Error(data.message || data.error || `HTTP ${response.status}`);
+  if (!response.ok) {
+    const error = new Error(data.message || data.error || `HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -271,6 +279,8 @@ async function refreshRoutingGuard() {
 }
 
 function renderRoutingGuard(data) {
+  state.routing = data;
+  renderBudgetSettings(data);
   const status = $("#quality-state");
   status.textContent = !data.configured ? "尚未配置" : data.running ? "检测中" : data.enabled ? "自动运行" : "质量调整已暂停";
   status.className = `status-pill ${data.configured && data.enabled ? "online" : "offline"}`;
@@ -281,13 +291,101 @@ function renderRoutingGuard(data) {
   $("#quality-message").textContent = data.message || "带宽检测按活跃业务触发；暂停调整后，内核故障回退仍继续。";
   const groups = ["YOUTUBE-2K", "X-STABLE", "GOOGLE-AUTO", "AUTO"].map((name) => data.groups && data.groups[name]).filter(Boolean);
   $("#quality-groups").innerHTML = groups.map((g) => {
-    const sampled = g.sampled_at && !g.sampled_at.startsWith("0001-");
-    const measured = sampled ? `${Number(g.mbps || 0).toFixed(1)} Mbps · ${escapeHTML(formatTime(g.sampled_at))}` : "尚无下载样本";
-    return `<div class="guard-detail-block"><p class="guard-label">${escapeHTML(g.label || "业务线路")} · ${g.active ? "近期有流量" : "空闲"}</p><strong class="quality-current">${escapeHTML(g.current || "等待检查")}</strong><p class="muted">响应 ${g.delay_ms ? `${g.delay_ms} ms` : "待测 / 异常"} · 连续异常 ${g.failures || 0}</p><p class="muted">${measured}</p><ol class="quality-candidates">${(g.nodes || []).map((n) => `<li>${escapeHTML(n)}</li>`).join("")}</ol><p class="muted">${escapeHTML(g.reason || "内核自动回退就绪")}</p></div>`;
+    const sample = routingView.samplePresentation(g);
+    const name = ["YOUTUBE-2K", "X-STABLE", "GOOGLE-AUTO", "AUTO"].find((key) => data.groups[key] === g);
+    const disabled = data.running || state.guardBusy || (name === "X-STABLE" && !g.media_probe_configured);
+    const mediaHint = name === "X-STABLE" && !g.media_probe_configured ? '<p class="muted">X 媒体样本尚未配置</p>' : "";
+    return `<div class="guard-detail-block"><p class="guard-label">${escapeHTML(g.label || "业务线路")} · ${g.active ? "近期有流量" : "空闲"}</p><strong class="quality-current">${escapeHTML(g.current || "等待检查")}</strong><p class="muted">响应 ${g.delay_ms ? `${g.delay_ms} ms` : "待测 / 异常"} · 连续异常 ${g.failures || 0}</p><div class="quality-sample quality-sample-${sample.status}"><span class="quality-sample-badge">${escapeHTML(sample.badge)}</span><strong>${escapeHTML(sample.title)}</strong><p>${escapeHTML(sample.detail)}</p>${sample.image ? `<p>${escapeHTML(sample.image)}</p>` : ""}</div><ol class="quality-candidates">${(g.nodes || []).map((n) => `<li>${escapeHTML(n)}</li>`).join("")}</ol><p class="muted">${escapeHTML(g.reason || "内核自动回退就绪")}</p>${mediaHint}<button class="button ghost quality-group-check" type="button" data-quality-group="${name}" ${disabled ? "disabled" : ""}>${name === "X-STABLE" ? "检测 X 图片与视频" : "检测此分组"}</button></div>`;
   }).join("");
   $("#quality-events").innerHTML = (data.events || []).slice().reverse().map((e) => `<div>${escapeHTML(formatTime(e.time))} · ${escapeHTML(e.message)}</div>`).join("") || '<div class="muted">暂无自动切换记录</div>';
   $$('[data-quality-action]').forEach((b) => { b.disabled = !data.configured || (b.dataset.qualityAction === "run" && data.running); });
 }
+
+function budgetFeedback(message, isError = false) {
+  const element = $("#quality-budget-feedback");
+  element.textContent = message;
+  element.className = `quality-budget-feedback ${isError ? "form-error" : "form-success"}`;
+}
+
+function renderBudgetSettings(data, reset = false) {
+  const input = $("#quality-budget-input");
+  input.min = String((data.min_budget_bytes || 8 * 1024 ** 2) / 1024 ** 3);
+  input.max = String((data.max_budget_bytes || 10 * 1024 ** 3) / 1024 ** 3);
+  if (reset || !state.budgetDirty) {
+    input.value = data.configured ? String(data.budget_bytes / 1024 ** 3) : "";
+    state.budgetRevision = data.policy_revision || "";
+    state.budgetDirty = false;
+    input.removeAttribute("aria-invalid");
+  }
+  input.disabled = !data.configured || state.budgetBusy;
+  $("#quality-budget-save").disabled = !data.configured || state.budgetBusy;
+  $("#quality-budget-reset").disabled = !data.configured || state.budgetBusy;
+  const undo = $("#quality-budget-undo");
+  undo.classList.toggle("hidden", !data.previous_budget_bytes);
+  undo.disabled = !data.configured || state.budgetBusy;
+  if (data.previous_budget_bytes) undo.textContent = `撤回至 ${data.previous_budget_bytes / 1024 ** 3} GiB`;
+}
+
+$("#quality-budget-input").addEventListener("input", () => {
+  if (!state.budgetDirty) state.budgetRevision = state.routing?.policy_revision || "";
+  state.budgetDirty = true;
+  $("#quality-budget-input").removeAttribute("aria-invalid");
+  budgetFeedback("");
+});
+
+async function saveRoutingBudget(bytes, revision) {
+  state.budgetBusy = true;
+  renderBudgetSettings(state.routing);
+  try {
+    const result = await api("/api/routing-guard/budget", {method: "POST", body: JSON.stringify({daily_bytes: bytes, revision})});
+    state.budgetDirty = false;
+    renderRoutingGuard(result.status);
+    budgetFeedback(result.message);
+  } catch (err) {
+    if (err.status === 409) state.budgetDirty = true;
+    budgetFeedback(err.message, true);
+  } finally {
+    state.budgetBusy = false;
+    if (state.routing) renderBudgetSettings(state.routing);
+    await refreshRoutingGuard();
+  }
+}
+
+$("#quality-budget-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!state.routing?.configured || state.budgetBusy) return;
+  const result = routingView.parseBudget($("#quality-budget-input").value, state.routing.min_budget_bytes, state.routing.max_budget_bytes);
+  if (result.error) {
+    $("#quality-budget-input").setAttribute("aria-invalid", "true");
+    budgetFeedback(result.error, true);
+    return;
+  }
+  await saveRoutingBudget(result.bytes, state.budgetRevision);
+});
+
+$("#quality-budget-reset").addEventListener("click", async () => {
+  await refreshRoutingGuard();
+  if (state.routing) renderBudgetSettings(state.routing, true);
+  budgetFeedback("已载入当前预算");
+});
+
+$("#quality-budget-undo").addEventListener("click", async () => {
+  if (!state.routing?.previous_budget_bytes || state.budgetBusy) return;
+  await saveRoutingBudget(state.routing.previous_budget_bytes, state.routing.policy_revision);
+});
+
+$("#quality-groups").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-quality-group]");
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  state.guardBusy = true;
+  try {
+    const result = await api("/api/routing-guard/action", {method: "POST", body: JSON.stringify({action: "run", group: button.dataset.qualityGroup})});
+    renderRoutingGuard(result.status);
+    toast("分组检测已提交，结果将自动刷新");
+  } catch (err) { toast(err.message, true); }
+  finally { state.guardBusy = false; await refreshRoutingGuard(); }
+});
 
 function renderNodeGuard(data) {
   const statusMap = {

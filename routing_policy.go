@@ -37,28 +37,37 @@ type routingPolicy struct {
 	Groups          []routingGroupPolicy `json:"groups"`
 }
 type routingGroupPolicy struct {
-	Name     string   `json:"name"`
-	Label    string   `json:"label"`
-	Target   string   `json:"target"`
-	Expected int      `json:"expected"`
-	Nodes    []string `json:"nodes"`
+	Name          string   `json:"name"`
+	Label         string   `json:"label"`
+	Target        string   `json:"target"`
+	Expected      int      `json:"expected"`
+	Nodes         []string `json:"nodes"`
+	ImageProbeURL string   `json:"image_probe_url,omitempty"`
+	VideoProbeURL string   `json:"video_probe_url,omitempty"`
 }
 
+const routingMaxDailyBytes int64 = 10 << 30
+
 func loadRoutingPolicy(path string) (routingPolicy, error) {
-	var p routingPolicy
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return p, err
+		return routingPolicy{}, err
 	}
+	return parseRoutingPolicy(b)
+}
+
+func parseRoutingPolicy(b []byte) (routingPolicy, error) {
+	var p routingPolicy
 	if len(b) > 65536 {
 		return p, errors.New("选路策略文件过大")
 	}
-	if err = json.Unmarshal(b, &p); err != nil {
+	if err := json.Unmarshal(b, &p); err != nil {
 		return p, errors.New("选路策略文件格式错误")
 	}
 	if p.Timezone == "" {
 		p.Timezone = "Asia/Shanghai"
 	}
+	var err error
 	p.location, err = time.LoadLocation(p.Timezone)
 	if err != nil {
 		return p, errors.New("选路时区不正确")
@@ -90,7 +99,7 @@ func loadRoutingPolicy(path string) (routingPolicy, error) {
 	if !filepath.IsAbs(p.Root) || strings.ContainsAny(p.Root, "\r\n") || p.Root == "/" {
 		return p, errors.New("ShellCrash 路径不正确")
 	}
-	if p.CheckSeconds < 30 || p.QualitySeconds < 300 || p.CooldownSeconds < 300 || p.DailyBytes < p.ProbeBytes || p.DailyBytes > 10<<30 || p.ProbeBytes < 1<<20 || p.ProbeBytes > 16<<20 {
+	if p.CheckSeconds < 30 || p.QualitySeconds < 300 || p.CooldownSeconds < 300 || p.DailyBytes < p.ProbeBytes || p.DailyBytes > routingMaxDailyBytes || p.ProbeBytes < 1<<20 || p.ProbeBytes > 16<<20 {
 		return p, errors.New("检测周期或测速预算超出范围")
 	}
 	if _, err = regexp.Compile(p.CandidateFilter); err != nil || p.CandidateFilter == "" {
@@ -109,6 +118,11 @@ func loadRoutingPolicy(path string) (routingPolicy, error) {
 		if !secureProbeURL(g.Target) || g.Expected < 200 || g.Expected > 399 {
 			return p, errors.New("检测地址不正确")
 		}
+		if g.ImageProbeURL != "" || g.VideoProbeURL != "" {
+			if g.Name != "X-STABLE" || !routingMediaURL(g.ImageProbeURL, false) || !routingMediaURL(g.VideoProbeURL, true) {
+				return p, errors.New("X 媒体样本必须使用公开图片和视频 CDN 地址")
+			}
+		}
 		for _, n := range g.Nodes {
 			if strings.TrimSpace(n) == "" || strings.ContainsAny(n, "\r\n") {
 				return p, errors.New("候选名称不正确")
@@ -123,6 +137,32 @@ func loadRoutingPolicy(path string) (routingPolicy, error) {
 func secureProbeURL(s string) bool {
 	u, e := url.Parse(s)
 	return e == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+}
+
+func routingMediaURL(s string, video bool) bool {
+	u, err := url.Parse(s)
+	if err != nil || !secureProbeURL(s) || len(s) > 2048 || u.Fragment != "" || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if video {
+		if !routingXVideoHost(host) || !strings.HasSuffix(strings.ToLower(u.Path), ".mp4") {
+			return false
+		}
+	} else if !routingXImageHost(host) {
+		return false
+	}
+	// Public reference assets only; do not persist signed or user-authenticated URLs.
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return false
+	}
+	for key := range query {
+		if key != "tag" && key != "format" && key != "name" {
+			return false
+		}
+	}
+	return true
 }
 func routingChild(name string, i int) string {
 	return fmt.Sprintf("__SMART_%s_%d", strings.ReplaceAll(name, "-", "_"), i+1)
@@ -271,6 +311,9 @@ func (g *routingGuard) applyPools(ctx context.Context, pools map[string][]string
 		return errors.New("代理模式正在切换，延后选路更新")
 	}
 	defer g.app.actionMu.Unlock()
+	g.mu.RLock()
+	policy := g.policy
+	g.mu.RUnlock()
 	lock, err := os.OpenFile("/tmp/router-ai-node-guard.lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -289,7 +332,7 @@ func (g *routingGuard) applyPools(ctx context.Context, pools map[string][]string
 		if err != nil {
 			return err
 		}
-		next[i], err = renderRoutingConfig(originals[i], g.policy, pools)
+		next[i], err = renderRoutingConfig(originals[i], policy, pools)
 		if err != nil {
 			return err
 		}

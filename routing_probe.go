@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"time"
 )
 
@@ -150,93 +149,116 @@ func measureRoutingBody(ctx context.Context, client *http.Client, target string,
 	req.Header.Set("Cache-Control", "no-cache")
 	res, e := client.Do(req)
 	if e != nil {
-		return 0, errors.New("下载探测连接失败")
+		return 0, routingProbeFailure{"network"}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 && res.StatusCode != 206 {
-		return 0, fmt.Errorf("下载探测 HTTP %d", res.StatusCode)
+		return 0, routingProbeFailure{"resource"}
 	}
 	if res.ContentLength >= 0 && res.ContentLength < 1<<20 {
-		return 0, errors.New("下载内容过小，不能当作测速")
+		return 0, routingProbeFailure{"sample"}
 	}
 	start := time.Now()
 	n, e := io.Copy(io.Discard, io.LimitReader(res.Body, limit))
 	elapsed := time.Since(start).Seconds()
 	if n < 1<<20 || elapsed < .01 {
-		return 0, errors.New("下载样本不足")
+		return 0, routingProbeFailure{"sample"}
 	}
 	// A timeout after >=1MiB is a slow partial sample, not a false zero.
 	if e != nil && ctx.Err() == nil {
-		return 0, errors.New("下载流异常")
+		return 0, routingProbeFailure{"network"}
 	}
 	return float64(n) * 8 / elapsed / 1e6, nil
 }
-func (g *routingGuard) quality(ctx context.Context, names []string) {
-	// Reserve the complete first pair before starting a child process.
-	if len(names) == 0 {
+func (g *routingGuard) quality(ctx context.Context, group routingGroupPolicy, names []string) {
+	if len(names) == 0 || (group.Name == "X-STABLE" && !routingMediaReady(group)) {
 		return
 	}
 	g.mu.RLock()
-	available := g.policy.DailyBytes - g.state.Spent
-	day := g.state.Day
-	bad := g.budgetError
+	available, day, bad := g.policy.DailyBytes-g.state.Spent, g.state.Day, g.budgetError
+	if day != g.day() {
+		available = g.policy.DailyBytes
+	}
 	g.mu.RUnlock()
 	if bad {
 		return
 	}
-	if day != g.day() {
-		available = g.policy.DailyBytes
-	}
-	if available < 2*g.policy.ProbeBytes {
+	cost := routingRoundCost(group, g.policy.ProbeBytes)
+	if available < 2*cost {
 		g.mu.Lock()
 		g.state.Message = "今日测速预算不足，轻量检测和故障回退继续"
 		g.mu.Unlock()
 		return
 	}
-	bench, e := g.startBench(ctx)
-	if max := int(available / (2 * g.policy.ProbeBytes)); len(names) > max {
+	if max := int(available / (2 * cost)); len(names) > max {
 		names = names[:max]
 	}
-	if e != nil {
-		g.event("", e.Error())
+	bench, err := g.startBench(ctx)
+	if err != nil {
+		g.event("", err.Error())
 		return
 	}
 	defer bench.close()
-	results := map[string][]float64{}
-	// Interleave rounds, so all candidates see a comparable time window.
+	results := map[string]routingSample{}
+	for _, name := range names {
+		kind := "generic"
+		if group.Name == "X-STABLE" {
+			kind = "x-media"
+		}
+		results[name] = routingSample{Kind: kind}
+	}
 	for round := 0; round < 2; round++ {
 		for _, name := range names {
-			if e = g.reserveProbe(); e != nil {
-				g.event("", e.Error())
+			if err = g.reserveBytes(cost); err != nil {
+				g.event("", err.Error())
 				return
 			}
 			c, cancel := context.WithTimeout(ctx, 14*time.Second)
-			e = bench.selectNode(c, name)
-			if e != nil {
-				cancel()
-				continue
-			}
+			err = bench.selectNode(c, name)
 			transport := &http.Transport{Proxy: http.ProxyURL(bench.proxy), TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DisableKeepAlives: true, DisableCompression: true, ResponseHeaderTimeout: 6 * time.Second}
 			client := &http.Client{Transport: transport, Timeout: 14 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-			speed, err := measureRoutingBody(c, client, g.policy.ProbeURL, g.policy.ProbeBytes)
+			imageMS, speed := float64(0), float64(0)
+			if err == nil && group.Name == "X-STABLE" {
+				imageMS, err = measureRoutingImage(c, client, group.ImageProbeURL)
+				if err == nil {
+					speed, err = measureRoutingVideo(c, client, group.VideoProbeURL, g.policy.ProbeBytes)
+				}
+			} else if err == nil {
+				speed, err = measureRoutingBody(c, client, g.policy.ProbeURL, g.policy.ProbeBytes)
+			}
 			cancel()
 			transport.CloseIdleConnections()
-			if err == nil {
-				results[name] = append(results[name], speed)
+			if ctx.Err() != nil {
+				return
 			}
+			v := results[name]
+			if group.Name == "X-STABLE" && imageMS > 0 {
+				v.ImageRoundsMS = append(v.ImageRoundsMS, imageMS)
+			}
+			if err == nil {
+				v.Rounds = append(v.Rounds, speed)
+			} else {
+				v.Error = routingFailureKind(err)
+				if v.Error == "network" {
+					v.NetworkFailures++
+				}
+			}
+			results[name] = v
 		}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for name, values := range results {
-		if len(values) != 2 {
-			continue
+	for name, v := range results {
+		v.At = time.Now()
+		if len(v.Rounds) == 2 {
+			v.Mbps = (v.Rounds[0] + v.Rounds[1]) / 2
+			v.Error = ""
+		} else if v.Error == "" {
+			v.Error = "sample"
 		}
-		copyValues := append([]float64{}, values...)
-		sort.Float64s(copyValues)
-		g.state.Samples[name] = routingSample{Mbps: (copyValues[0] + copyValues[1]) / 2, At: time.Now(), Rounds: values}
+		g.state.Samples[routingSampleKey(group.Name, name)] = v
 	}
-	if e = g.saveLocked(); e != nil {
+	if err = g.saveLocked(); err != nil {
 		g.budgetError = true
 		g.state.Message = "测速状态保存失败，后续带宽检测停止"
 	}
