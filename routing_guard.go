@@ -344,7 +344,7 @@ func (g *routingGuard) eligible(nodes []routingProxy) []routingProxy {
 		if n.Type != "Vless" && n.Type != "Hysteria2" {
 			continue
 		}
-		if (len(g.policy.AllowedRegions) > 0 && !containsString(g.policy.AllowedRegions, routingRegion(n.Name))) || !filter.MatchString(n.Name) || strings.Contains(n.Name, "避免晚高峰") || strings.Contains(n.Name, "合适下载") {
+		if !routingRegionAllowed(g.policy.AllowedRegions, n.Name) || !filter.MatchString(n.Name) || strings.Contains(n.Name, "避免晚高峰") || strings.Contains(n.Name, "合适下载") {
 			continue
 		}
 		out = append(out, n)
@@ -421,14 +421,8 @@ func uniqueNames(names []string) []string {
 	}
 	return out
 }
-func routingCountry(n string) string {
-	for _, c := range []string{"美国", "日本", "新加坡", "香港", "台湾", "韩国"} {
-		if strings.Contains(n, c) {
-			return c
-		}
-	}
-	return ""
-}
+func routingCountry(n string) string { return routingRegion(n) }
+
 func routingShouldPromote(s *routingGroupState, current, best routingMeasurement, now time.Time, cooldown time.Duration) bool {
 	return routingShouldPromoteThreshold(s, current, best, now, cooldown, 30)
 }

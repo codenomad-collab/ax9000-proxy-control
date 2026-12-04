@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const version = "0.12.1"
+const version = "0.12.2"
 
 func main() {
 	configPath := flag.String("config", "/data/router-proxy-web/config.json", "configuration file")

@@ -354,3 +354,15 @@ func TestSettingsBackupsRemainBounded(t *testing.T) {
 		t.Fatal("new policy snapshots prevented backup cleanup", len(entries))
 	}
 }
+
+func TestRegionChoicesIncludeUnlistedAndNamedCountries(t *testing.T) {
+	if !routingRegionAllowed([]string{"FR"}, "法国01 | 电信推荐") {
+		t.Fatal("French name without flag was missed")
+	}
+	if !routingRegionAllowed([]string{"OTHER"}, "🇨🇭瑞士01 | 电信推荐") || routingRegionAllowed([]string{"OTHER"}, "🇺🇸美国01 | 电信推荐") {
+		t.Fatal("OTHER did not mean unlisted countries")
+	}
+	if routingCountry("🇬🇧英国01") == routingCountry("🇩🇪德国01") {
+		t.Fatal("healthy X country guard conflated distinct regions")
+	}
+}

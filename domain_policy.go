@@ -134,10 +134,21 @@ func routingRegion(name string) string {
 			return string([]rune{'A' + runes[i] - 0x1f1e6, 'A' + runes[i+1] - 0x1f1e6})
 		}
 	}
-	for _, v := range [][2]string{{"美国", "US"}, {"日本", "JP"}, {"新加坡", "SG"}, {"香港", "HK"}, {"台湾", "TW"}, {"韩国", "KR"}, {"英国", "GB"}, {"德国", "DE"}, {"加拿大", "CA"}, {"澳大利亚", "AU"}} {
+	for _, v := range [][2]string{{"美国", "US"}, {"日本", "JP"}, {"新加坡", "SG"}, {"香港", "HK"}, {"台湾", "TW"}, {"韩国", "KR"}, {"英国", "GB"}, {"德国", "DE"}, {"加拿大", "CA"}, {"澳大利亚", "AU"}, {"澳洲", "AU"}, {"法国", "FR"}, {"荷兰", "NL"}} {
 		if strings.Contains(name, v[0]) {
 			return v[1]
 		}
 	}
 	return "OTHER"
+}
+
+func routingRegionAllowed(regions []string, name string) bool {
+	if len(regions) == 0 {
+		return true
+	}
+	region := routingRegion(name)
+	if !containsString(policyRegions, region) {
+		region = "OTHER"
+	}
+	return containsString(regions, region)
 }
