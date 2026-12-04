@@ -90,6 +90,34 @@ func TestRewriteFiltersFailsClosedWhenProviderMissing(t *testing.T) {
 	}
 }
 
+func TestRewriteFiltersStopsAtTopLevelSection(t *testing.T) {
+	// The final managed provider is immediately followed by proxy-groups in
+	// the YAML emitted by the routing console. Twelve later filters used to be
+	// counted as replacements for ai_us_backup (13 matches, repair withheld).
+	providers := "proxy-providers: # managed section\n  ai_us_primary:\n    filter: '^old-a$'\n  ai_us_secondary:\n    filter: '^old-b$'\n  ai_us_backup:\n    filter: '^old-c$'\n"
+	var unrelated strings.Builder
+	unrelated.WriteString("# This comment is not a section boundary.\nproxy-groups:\n")
+	for range 12 {
+		unrelated.WriteString("  - name: ordinary\n    filter: 'keep-group'\n")
+	}
+	unrelated.WriteString("other-section:\n  ai_us_backup:\n    filter: 'keep-same-name-outside-providers'\nrules:\n  - MATCH,PROXY\n")
+	updated, err := rewriteFilters([]byte(providers+unrelated.String()), map[string]string{
+		"ai_us_primary": "new-a", "ai_us_secondary": "new-b", "ai_us_backup": "new-c",
+	})
+	if err != nil {
+		t.Fatal("valid provider section could not be updated", err)
+	}
+	if !strings.HasSuffix(string(updated), unrelated.String()) {
+		t.Fatal("non-provider bytes were modified")
+	}
+	if strings.Count(string(updated), "filter: '^new-") != 3 {
+		t.Fatal("managed provider filters were not changed exactly once")
+	}
+	if _, err = rewriteFilters([]byte(unrelated.String()), map[string]string{"ai_us_backup": "new"}); err == nil {
+		t.Fatal("same-named mapping outside providers was accepted")
+	}
+}
+
 func TestShortlistPrefersRecommendedUSNodesAndProtocol(t *testing.T) {
 	nodes := []ProxyInfo{
 		{Name: "🇺🇸美国普通", Type: "Hysteria2", Alive: true, History: []DelayHistory{{Delay: 90}}},

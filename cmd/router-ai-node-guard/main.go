@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	version          = "1.1.3"
+	version          = "1.1.4"
 	stateSchema      = 2
 	failureThreshold = 2
 )
@@ -992,9 +992,22 @@ func rewriteFilters(input []byte, mapping map[string]string) ([]byte, error) {
 	lines := strings.SplitAfter(string(input), "\n")
 	replaced := make(map[string]int, len(mapping))
 	current := ""
+	inProviders := false
 	headerRE := regexp.MustCompile(`^  ([A-Za-z0-9_]+):\s*$`)
+	providersRE := regexp.MustCompile(`^proxy-providers:\s*(?:#.*)?$`)
 	for i, line := range lines {
 		trimmedNewline := strings.TrimSuffix(line, "\n")
+		trimmed := strings.TrimSpace(trimmedNewline)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") && len(line) > 0 && line[0] != ' ' && line[0] != '\t' {
+			// A new top-level section ends provider ownership. In particular,
+			// proxy-group filters must never inherit the last managed provider.
+			current = ""
+			inProviders = providersRE.MatchString(trimmedNewline)
+			continue
+		}
+		if !inProviders {
+			continue
+		}
 		if matches := headerRE.FindStringSubmatch(trimmedNewline); matches != nil {
 			if _, ok := mapping[matches[1]]; ok {
 				current = matches[1]
