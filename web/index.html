@@ -50,6 +50,7 @@
           <span class="nav-icon" aria-hidden="true">◇</span>
           <span><strong>节点守护</strong><small>常用网站 · AI 美国线路</small></span>
         </button>
+        <button class="nav-item" type="button" data-nav-view="mesh"><span class="nav-icon" aria-hidden="true">⌘</span><span><strong>Mesh 与设备</strong><small>组网与设备定位</small></span></button>
         <button class="nav-item" type="button" data-nav-view="diagnose"><span class="nav-icon" aria-hidden="true">⌕</span><span><strong>访问诊断</strong><small>DNS 与实际选路</small></span></button>
         <button class="nav-item" type="button" data-nav-view="policy"><span class="nav-icon" aria-hidden="true">⚙</span><span><strong>策略设置</strong><small>自动选路与域名规则</small></span></button>
         <button class="nav-item" type="button" data-nav-view="sessions">
@@ -353,6 +354,27 @@
           </section>
         </section>
 
+        <section class="page-view" data-page="mesh" aria-labelledby="page-title">
+          <article class="panel network-map-heading">
+            <div class="panel-heading"><div><p class="eyebrow">NETWORK LOCATION</p><h2>家庭网络连接图</h2></div><span id="network-map-state" class="status-pill offline" aria-live="polite">等待采集</span></div>
+            <p id="network-map-summary" class="network-map-summary">进入页面后开始只读采集</p>
+            <p id="network-map-message" class="tiny" aria-live="polite">每15秒按需更新，不扫描设备、不调整Wi-Fi。</p>
+            <p class="tiny">这里的“定位”指网络归属，不是房间或物理坐标。有线速率是主路由端口协商值；交换机后的设备可能共用同一上联。Wi-Fi PHY速率不等于实际下载速度。</p>
+          </article>
+          <div id="network-map-nodes" class="network-node-grid"><div class="network-empty muted">等待读取组网</div></div>
+          <p id="network-map-warnings" class="warning-text tiny hidden" role="status"></p>
+          <section class="panel network-devices-panel">
+            <div class="section-heading"><div><h2>设备定位</h2><p class="muted">按IP、名称或MAC查找；点击上方节点可筛选。子节点未上报的信号或频段不作推断。</p></div><span id="network-device-count" class="tiny"></span></div>
+            <div class="network-device-filters">
+              <label>查找设备<input id="network-device-query" type="search" placeholder="IP / 名称 / MAC" maxlength="128" autocomplete="off"></label>
+              <label>所属节点<select id="network-node-filter"><option value="">全部节点</option></select></label>
+              <label>设备状态<select id="network-status-filter"><option value="online">在线</option><option value="all">全部状态</option><option value="offline">离线 / 历史</option><option value="unknown">待确认</option></select></label>
+            </div>
+            <div id="network-map-devices" class="network-device-grid"><div class="network-empty muted">等待设备快照</div></div>
+          </section>
+          <details class="panel network-moves-panel"><summary>近期归属变化</summary><p class="tiny">仅记录本次控制台运行期间观察到的在线节点/接口变化，最多64条，页面展示最近12条；重启清空。不等于完整漫游日志，离线后的移动不推断。</p><ul id="network-map-moves"><li class="muted">尚无记录</li></ul></details>
+        </section>
+
         <section class="page-view" data-page="diagnose" aria-labelledby="page-title">
           <article class="panel tools-panel">
             <div class="panel-heading"><div><p class="eyebrow">DNS · TLS · ROUTING</p><h2>定位访问问题</h2></div><span class="badge neutral">按需检测</span></div>
@@ -478,7 +500,9 @@
 
   <script src="/routing-view.js" defer></script>
   <script src="/policy-view.js" defer></script>
+  <script src="/network-view.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/network.js" defer></script>
   <script src="/tools.js" defer></script>
 </body>
 </html>

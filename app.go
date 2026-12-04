@@ -30,6 +30,7 @@ type App struct {
 	metrics      systemMetricsSampler
 	collectors   *collectorManager
 	meshNodes    *meshNodesResolver
+	networkMap   *networkMapMonitor
 	ssh          *sshManager
 	routing      *routingGuard
 	last         actionRecord
@@ -97,6 +98,7 @@ func newAppWithMeshResolver(cfg Config, configPath string, capabilities DeviceCa
 		ssh:          newSSHManager(cfg.Listen),
 	}
 	app.collectors = newCollectorManager(defaultCollectorRegistrations(cfg, capabilities, meshResolver))
+	app.networkMap = newNetworkMapMonitor(newNetworkMapCollector(cfg, meshResolver))
 	app.collectors.Start()
 	app.routing = newRoutingGuard(app)
 	return app
@@ -123,6 +125,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/policy/preview", a.requireAuth(a.handleWebPolicyPreview))
 	mux.HandleFunc("/api/policy/apply", a.requireAuth(a.handleWebPolicyApply))
 	mux.HandleFunc("/api/access-diagnostics", a.requireAuth(a.handleAccessDiagnostics))
+	mux.HandleFunc("/api/network-map", a.requireAuth(a.handleNetworkMap))
 	mux.HandleFunc("/api/ssh", a.requireAuth(a.handleSSHStatus))
 	mux.HandleFunc("/api/ssh/action", a.requireAuth(a.handleSSHAction))
 
@@ -137,6 +140,7 @@ func (a *App) routes() http.Handler {
 		"/app.js":          {},
 		"/routing-view.js": {},
 		"/policy-view.js":  {}, "/tools.js": {},
+		"/network-view.js": {}, "/network.js": {},
 		"/style.css":            {},
 		"/favicon-16.png":       {},
 		"/favicon-32.png":       {},

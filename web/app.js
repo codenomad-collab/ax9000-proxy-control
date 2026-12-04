@@ -23,6 +23,7 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
 const pageMeta = {
   overview: ["COMMAND CENTER", "运行总览", "先确认当前代理模式和服务健康，再进入具体栏目处理问题。"],
   resources: ["ROUTER HEALTH", "资源监控", "查看 CPU、内存、存储、Mesh 拓扑、有线协商状态和关键接口实时速率。"],
+  mesh: ["MESH & DEVICES", "Mesh 与设备", "查找设备连接的路由节点、接入方式、无线信号和上联状态。"],
   guard: ["ROUTE HEALTH", "节点守护", "管理常用网站自动选路与 ChatGPT、Claude、GitHub 的美国线路。"],
   diagnose:["ACCESS DIAGNOSTICS","访问诊断","分别核对DNS解析、HTTPS连接与可观察到的实际访问路径。"],
   policy:["POLICY SETTINGS","策略设置","预览并修改自动选路参数与域名规则，保留AI美国线路和国内直连规则。"],
@@ -843,6 +844,7 @@ async function refreshActiveView() {
     case "resources":
       await Promise.all([refreshSystemMetrics(), refreshSSH()]);
       break;
+    case "mesh": await refreshNetworkMap(); break;
     case "guard":
       await refreshNodeGuard();
       break;

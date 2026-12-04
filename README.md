@@ -16,6 +16,8 @@
 
 > 0.12.0 新增 DNS/HTTPS/实际选路诊断，以及带预览、冲突检查、备份与失败回滚的网页策略编辑器。支持自动选路参数和域名直连/指定分组，保留 AI 美国规则。详见 [诊断与策略说明](docs/diagnostics-policy.md)。
 
+> 0.13.0 新增独立“Mesh 与设备”页面，按IP/名称/MAC查找设备所属节点、本机无线信号和真实上联协商值，区分历史与未知信息。按需采集，归属变化仅保存在有界内存中。详见 [Mesh与设备定位说明](docs/network-map.md)。
+
 ## 功能
 
 - 手动启动、停止、重启和切换 ShellCrash、雷神服务。
@@ -233,6 +235,7 @@ router-proxy-mode off
 | `/api/password` | POST | 校验当前密码并修改管理密码 |
 | `/api/status` | GET | 模式、进程、TUN、内存和负载 |
 | `/api/system-metrics` | GET | CPU、内存、存储和关键网络接口实时指标 |
+| `/api/network-map` | GET | 按需读取 Mesh 拓扑、设备归属与本机无线关联，缓存15秒 |
 | `/api/sessions` | GET | ShellCrash 或雷神实时会话 |
 | `/api/logs` | GET | 审计及系统日志 |
 | `/api/diagnostics` | GET | 脱敏诊断快照 |
